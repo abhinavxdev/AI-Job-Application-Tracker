@@ -909,10 +909,10 @@ def _render_settings_tab(
                 "🔐 Connect Gmail Account",
                 disabled=not has_secret,
                 use_container_width=True,
-                help="Opens a browser window on this machine to authorize read-only Gmail access.",
+                help="Opens a local browser, or generates an OAuth link if running on cloud/headless.",
             ):
                 try:
-                    with st.spinner("Waiting for Google OAuth consent in browser..."):
+                    with st.spinner("Starting Google OAuth..."):
                         gmail_service.authorize_interactive()
                     st.session_state["flash_message"] = (
                         "success",
@@ -920,7 +920,13 @@ def _render_settings_tab(
                     )
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"Gmail authorization failed: {exc}")
+                    if "browser" in str(exc).lower():
+                        try:
+                            st.session_state["gmail_auth_url"] = gmail_service.create_auth_url()
+                        except Exception as url_exc:
+                            st.error(f"Could not generate OAuth URL: {url_exc}")
+                    else:
+                        st.error(f"Gmail authorization failed: {exc}")
         with btn_col2:
             if st.button(
                 "🔓 Disconnect Gmail",
@@ -929,11 +935,39 @@ def _render_settings_tab(
                 help="Removes local token.json so another user can connect their Gmail.",
             ):
                 gmail_service.disconnect()
+                st.session_state.pop("gmail_auth_url", None)
                 st.session_state["flash_message"] = (
                     "info",
                     "Disconnected local Gmail token.",
                 )
                 st.rerun()
+
+        if has_secret and not has_token:
+            auth_url = st.session_state.get("gmail_auth_url")
+            if auth_url:
+                st.info(
+                    "No local browser detected (cloud/headless mode). "
+                    "1) Click the link below to sign in with Google, "
+                    "2) Copy the full `http://localhost/?code=...` URL from your browser's address bar "
+                    "(even if the page says site can't be reached), and paste it below."
+                )
+                st.link_button("🔗 Open Google Sign-In", auth_url, use_container_width=True)
+                pasted_redirect = st.text_input(
+                    "Paste redirected URL or authorization code",
+                    key="gmail_oauth_redirect_input",
+                    placeholder="http://localhost/?state=...&code=4/0A...",
+                )
+                if st.button("Complete Gmail Connection", use_container_width=True):
+                    try:
+                        gmail_service.exchange_code_for_token(pasted_redirect)
+                        st.session_state.pop("gmail_auth_url", None)
+                        st.session_state["flash_message"] = (
+                            "success",
+                            "Gmail connected successfully (read-only scope).",
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not complete Gmail connection: {exc}")
 
         st.divider()
         st.markdown("### 2. Fetch Data from Gmail")

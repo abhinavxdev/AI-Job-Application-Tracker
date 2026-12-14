@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -157,6 +158,50 @@ class GmailService:
         creds = flow.run_local_server(port=0)
         self._save_credentials(creds)
         logger.info("Gmail read-only OAuth token saved successfully.")
+        return self.token_path
+
+    def create_auth_url(self) -> str:
+        """Generate a Google OAuth consent URL for headless/cloud environments."""
+        if not self.client_secrets_path.exists():
+            raise GmailAuthError(
+                f"Google client secrets file not found at {self.client_secrets_path}."
+            )
+        flow = InstalledAppFlow.from_client_secrets_file(
+            str(self.client_secrets_path),
+            scopes=list(GMAIL_READONLY_SCOPE),
+            redirect_uri="http://localhost",
+        )
+        auth_url, _ = flow.authorization_url(
+            access_type="offline",
+            include_granted_scopes="true",
+            prompt="consent",
+        )
+        return auth_url
+
+    def exchange_code_for_token(self, code_or_redirect_url: str) -> Path:
+        """Exchange an authorization code or redirected localhost URL for a token."""
+        raw = code_or_redirect_url.strip()
+        if not raw:
+            raise GmailAuthError("Authorization code or redirected URL is required.")
+
+        code = raw
+        if raw.startswith(("http://", "https://")):
+            parsed = urlparse(raw)
+            params = parse_qs(parsed.query)
+            if "error" in params:
+                raise GmailAuthError(f"Google OAuth returned error: {params['error'][0]}")
+            if "code" not in params or not params["code"]:
+                raise GmailAuthError("No 'code' parameter found in the pasted URL.")
+            code = params["code"][0]
+
+        flow = InstalledAppFlow.from_client_secrets_file(
+            str(self.client_secrets_path),
+            scopes=list(GMAIL_READONLY_SCOPE),
+            redirect_uri="http://localhost",
+        )
+        flow.fetch_token(code=code)
+        self._save_credentials(flow.credentials)
+        logger.info("Gmail read-only OAuth token saved via manual code exchange.")
         return self.token_path
 
     def disconnect(self) -> bool:
