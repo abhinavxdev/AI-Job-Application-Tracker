@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config.settings import Settings
@@ -62,9 +62,10 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.repo = JobTrackerRepository(self.settings.database_path)
 
     def test_end_to_end_sync_with_privacy_block_and_retryable_failure(self) -> None:
-        t1 = datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc)
-        t2 = datetime(2026, 5, 1, 10, 0, tzinfo=timezone.utc)
-        t3 = datetime(2026, 5, 1, 11, 0, tzinfo=timezone.utc)
+        base = datetime.now(timezone.utc) - timedelta(days=1)
+        t1 = base
+        t2 = base + timedelta(hours=1)
+        t3 = base + timedelta(hours=2)
 
         messages = [
             EmailMessage(
@@ -144,7 +145,7 @@ class WorkerIntegrationTests(unittest.TestCase):
             log_path=self.settings.log_path,
             enable_external_llm=False,
         )
-        t = datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc)
+        t = datetime.now(timezone.utc) - timedelta(days=1)
         gmail = _FakeGmailService([
             EmailMessage(
                 message_id="m-opt",
@@ -165,7 +166,7 @@ class WorkerIntegrationTests(unittest.TestCase):
             worker.run_once()
 
     def test_privacy_only_mode_does_not_mutate_emails_or_cursor(self) -> None:
-        t = datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc)
+        t = datetime.now(timezone.utc) - timedelta(days=1)
         gmail = _FakeGmailService([
             EmailMessage(
                 message_id="m-otp-dry",

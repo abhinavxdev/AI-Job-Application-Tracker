@@ -1,13 +1,16 @@
 """Unit tests for the Stage 1 settings contract."""
 
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from pydantic import ValidationError
 
+from config.env_store import update_env_file
 from config.settings import PROJECT_ROOT, Settings
+from services.gmail_service import validate_client_secrets_json
 
 
 class SettingsTests(unittest.TestCase):
@@ -28,7 +31,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(settings.groq_api_key)
 
     def test_absolute_path_remains_absolute(self) -> None:
-        path = Path("/tmp/tracker-test.sqlite3")
+        path = Path(tempfile.gettempdir()).resolve() / "tracker-test.sqlite3"
         self.assertEqual(self.settings(database_path=path).database_path, path)
 
     def test_environment_override(self) -> None:
@@ -49,6 +52,35 @@ class SettingsTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides), self.assertRaises(ValidationError):
                 self.settings(**overrides)
+
+    def test_update_env_file_preserves_comments_and_updates_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = Path(tmpdir) / ".env"
+            template_path = Path(tmpdir) / ".env.example"
+            template_path.write_text(
+                "# Comment\nJOB_TRACKER_ENABLE_EXTERNAL_LLM=false\nJOB_TRACKER_TIMEZONE=UTC\n",
+                encoding="utf-8",
+            )
+            update_env_file(
+                env_path,
+                {
+                    "JOB_TRACKER_ENABLE_EXTERNAL_LLM": "true",
+                    "JOB_TRACKER_GROQ_MODEL": "llama-3.3-70b-versatile",
+                },
+                template_path=template_path,
+            )
+            text = env_path.read_text(encoding="utf-8")
+            self.assertIn("# Comment", text)
+            self.assertIn("JOB_TRACKER_ENABLE_EXTERNAL_LLM=true", text)
+            self.assertIn("JOB_TRACKER_TIMEZONE=UTC", text)
+            self.assertIn("JOB_TRACKER_GROQ_MODEL=llama-3.3-70b-versatile", text)
+
+    def test_validate_client_secrets_json(self) -> None:
+        valid = b'{"installed":{"client_id":"abc","client_secret":"xyz"}}'
+        parsed = validate_client_secrets_json(valid)
+        self.assertIn("installed", parsed)
+        with self.assertRaises(ValueError):
+            validate_client_secrets_json(b'{"not_oauth": true}')
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -34,6 +35,24 @@ CANDIDATE_KEYWORDS_QUERY = (
 
 class GmailAuthError(RuntimeError):
     """Raised when Gmail OAuth credentials are missing or cannot be refreshed."""
+
+
+def validate_client_secrets_json(raw_bytes: bytes) -> dict[str, Any]:
+    """Validate that uploaded bytes are a Google OAuth client secret JSON."""
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Uploaded file is not valid UTF-8 JSON.") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError("OAuth client secret JSON must be an object.")
+
+    section = data.get("installed") or data.get("web")
+    if not isinstance(section, dict) or not section.get("client_id") or not section.get("client_secret"):
+        raise ValueError(
+            "JSON must contain an 'installed' (Desktop app) or 'web' section with 'client_id' and 'client_secret'."
+        )
+    return data
 
 
 def build_candidate_query(after_epoch_seconds: int) -> str:
@@ -139,6 +158,15 @@ class GmailService:
         self._save_credentials(creds)
         logger.info("Gmail read-only OAuth token saved successfully.")
         return self.token_path
+
+    def disconnect(self) -> bool:
+        """Remove the local OAuth token so another Gmail account can be connected."""
+        self._service = None
+        if self.token_path.exists():
+            self.token_path.unlink()
+            logger.info("Removed local Gmail OAuth token.")
+            return True
+        return False
 
     def _save_credentials(self, creds: Credentials) -> None:
         self.token_path.parent.mkdir(parents=True, exist_ok=True)

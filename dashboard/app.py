@@ -23,9 +23,12 @@ import pandas as pd
 import streamlit as st
 
 import database.repository as _repo_module
-from config.settings import Settings
+from config.env_store import update_env_file
+from config.settings import PROJECT_ROOT, Settings
 from services.excel_service import export_applications_to_excel
+from services.gmail_service import GmailService, validate_client_secrets_json
 from services.models import STATUS_VALUES, ApplicationStatus
+from services.worker import JobTrackerWorker
 
 # Handle Streamlit hot-reloads when database/repository.py changed after server start.
 if not hasattr(_repo_module.JobTrackerRepository, "get_email_summary_counts") or not hasattr(
@@ -853,6 +856,201 @@ def _render_email_monitoring_tab(
     )
 
 
+def _render_settings_tab(
+    repo: JobTrackerRepository,
+    settings: Settings,
+) -> None:
+    st.subheader("⚙️ Gmail & Extraction Settings")
+    st.caption(
+        "Configure your own Google OAuth client, connect a Gmail account (read-only), "
+        "save Groq settings to local `.env` (gitignored), and fetch emails on demand."
+    )
+
+    col_gmail, col_groq = st.columns([1, 1])
+
+    with col_gmail:
+        st.markdown("### 1. Gmail OAuth Connection")
+        has_secret = settings.google_client_secrets.exists()
+        has_token = settings.google_token.exists()
+
+        c1, c2 = st.columns(2)
+        c1.metric("OAuth Client JSON", "Configured" if has_secret else "Missing")
+        c2.metric("Gmail Token", "Connected" if has_token else "Not Connected")
+
+        uploaded_secret = st.file_uploader(
+            "Upload Google OAuth Client Secret (`client_secret.json`)",
+            type=["json"],
+            key="upload_client_secret",
+            help="Create a Desktop app OAuth Client ID in Google Cloud Console and upload the JSON here.",
+        )
+        if uploaded_secret is not None:
+            if st.button("Save Uploaded client_secret.json", use_container_width=True):
+                try:
+                    raw_bytes = uploaded_secret.getvalue()
+                    validate_client_secrets_json(raw_bytes)
+                    settings.google_client_secrets.parent.mkdir(parents=True, exist_ok=True)
+                    settings.google_client_secrets.write_bytes(raw_bytes)
+                    st.session_state["flash_message"] = (
+                        "success",
+                        f"Saved OAuth client secret to {settings.google_client_secrets}.",
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Invalid client_secret.json: {exc}")
+
+        gmail_service = GmailService(
+            client_secrets_path=settings.google_client_secrets,
+            token_path=settings.google_token,
+        )
+
+        btn_col1, btn_col2 = st.columns(2)
+        with btn_col1:
+            if st.button(
+                "🔐 Connect Gmail Account",
+                disabled=not has_secret,
+                use_container_width=True,
+                help="Opens a browser window on this machine to authorize read-only Gmail access.",
+            ):
+                try:
+                    with st.spinner("Waiting for Google OAuth consent in browser..."):
+                        gmail_service.authorize_interactive()
+                    st.session_state["flash_message"] = (
+                        "success",
+                        "Gmail connected successfully (read-only scope).",
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Gmail authorization failed: {exc}")
+        with btn_col2:
+            if st.button(
+                "🔓 Disconnect Gmail",
+                disabled=not has_token,
+                use_container_width=True,
+                help="Removes local token.json so another user can connect their Gmail.",
+            ):
+                gmail_service.disconnect()
+                st.session_state["flash_message"] = (
+                    "info",
+                    "Disconnected local Gmail token.",
+                )
+                st.rerun()
+
+        st.divider()
+        st.markdown("### 2. Fetch Data from Gmail")
+        f_col1, f_col2 = st.columns(2)
+        with f_col1:
+            if st.button(
+                "📥 Fetch Emails Now",
+                type="primary",
+                disabled=not has_token,
+                use_container_width=True,
+            ):
+                try:
+                    fresh_settings = Settings()
+                    worker = JobTrackerWorker(settings=fresh_settings, repository=repo)
+                    with st.spinner("Polling Gmail, running privacy gate, and extracting..."):
+                        result = worker.run_once(privacy_only=False)
+                    st.session_state["flash_message"] = (
+                        "success",
+                        f"Sync complete: fetched={result.fetched_count}, "
+                        f"processed={result.processed_count}, "
+                        f"review_queued={result.review_queued_count}, "
+                        f"blocked={result.blocked_privacy_count}, "
+                        f"failed={result.failed_count}.",
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Gmail fetch failed: {exc}")
+        with f_col2:
+            if st.button(
+                "🛡️ Privacy Gate Dry Run",
+                disabled=not has_token,
+                use_container_width=True,
+            ):
+                try:
+                    fresh_settings = Settings()
+                    worker = JobTrackerWorker(settings=fresh_settings, repository=repo)
+                    with st.spinner("Running local privacy gate dry run..."):
+                        result = worker.run_once(privacy_only=True)
+                    st.info(
+                        f"Dry run: fetched={result.fetched_count}, "
+                        f"blocked={result.blocked_privacy_count}, "
+                        f"skipped_existing={result.skipped_existing_count}."
+                    )
+                except Exception as exc:
+                    st.error(f"Privacy dry run failed: {exc}")
+
+    with col_groq:
+        st.markdown("### 3. Groq & Sync Configuration (`.env`)")
+        key_status = (
+            "Configured (hidden)"
+            if settings.groq_api_key is not None
+            else "Not set"
+        )
+        st.caption(f"Current Groq API key status: **{key_status}**")
+
+        with st.form("settings_env_form"):
+            new_groq_key = st.text_input(
+                "Groq API Key (leave blank to keep existing)",
+                value="",
+                type="password",
+                placeholder="gsk_...",
+            )
+            new_groq_model = st.text_input(
+                "Groq Model",
+                value=settings.groq_model,
+            )
+            new_enable_llm = st.checkbox(
+                "Enable external Groq processing (JOB_TRACKER_ENABLE_EXTERNAL_LLM)",
+                value=settings.enable_external_llm,
+                help="Required for extracting job details from emails that pass the local privacy gate.",
+            )
+            new_timezone = st.text_input(
+                "Timezone (IANA)",
+                value=settings.timezone,
+            )
+            new_lookback = st.number_input(
+                "Initial Lookback Days",
+                min_value=1,
+                max_value=3650,
+                value=int(settings.initial_lookback_days),
+                step=1,
+            )
+            new_confidence = st.slider(
+                "Confidence Threshold",
+                min_value=0.0,
+                max_value=1.0,
+                value=float(settings.confidence_threshold),
+                step=0.05,
+            )
+            save_settings = st.form_submit_button("💾 Save Settings to .env", use_container_width=True)
+
+            if save_settings:
+                try:
+                    updates: dict[str, str] = {
+                        "JOB_TRACKER_GROQ_MODEL": new_groq_model.strip() or settings.groq_model,
+                        "JOB_TRACKER_ENABLE_EXTERNAL_LLM": "true" if new_enable_llm else "false",
+                        "JOB_TRACKER_TIMEZONE": new_timezone.strip() or settings.timezone,
+                        "JOB_TRACKER_INITIAL_LOOKBACK_DAYS": str(int(new_lookback)),
+                        "JOB_TRACKER_CONFIDENCE_THRESHOLD": f"{float(new_confidence):.2f}",
+                    }
+                    if new_groq_key.strip():
+                        updates["JOB_TRACKER_GROQ_API_KEY"] = new_groq_key.strip()
+
+                    env_path = PROJECT_ROOT / ".env"
+                    template_path = PROJECT_ROOT / ".env.example"
+                    update_env_file(env_path, updates, template_path=template_path)
+                    # Validate the updated .env immediately.
+                    Settings()
+                    st.session_state["flash_message"] = (
+                        "success",
+                        "Settings saved to local .env.",
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not save settings: {exc}")
+
+
 def main() -> None:
     st.set_page_config(
         page_title="AI Job Application Tracker",
@@ -887,12 +1085,13 @@ def main() -> None:
 
     _render_sidebar(repo, settings, summary, metrics, email_summary)
 
-    tab_apps, tab_analytics, tab_manual, tab_reviews, tab_emails = st.tabs([
+    tab_apps, tab_analytics, tab_manual, tab_reviews, tab_emails, tab_settings = st.tabs([
         f"Applications ({metrics['total']})",
         "Analytics",
         "Add Manual Entry",
         f"Review Queue ({summary['Pending Review']})",
         f"Email Monitoring ({email_summary['total']})",
+        "⚙️ Settings",
     ])
 
     with tab_apps:
@@ -909,6 +1108,9 @@ def main() -> None:
 
     with tab_emails:
         _render_email_monitoring_tab(repo, settings, email_summary)
+
+    with tab_settings:
+        _render_settings_tab(repo, settings)
 
 
 if __name__ == "__main__":
