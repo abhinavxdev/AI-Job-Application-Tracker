@@ -922,7 +922,9 @@ def _render_settings_tab(
                 except Exception as exc:
                     if "browser" in str(exc).lower():
                         try:
-                            st.session_state["gmail_auth_url"] = gmail_service.create_auth_url()
+                            auth_url, code_verifier = gmail_service.create_auth_url()
+                            st.session_state["gmail_auth_url"] = auth_url
+                            st.session_state["gmail_code_verifier"] = code_verifier
                         except Exception as url_exc:
                             st.error(f"Could not generate OAuth URL: {url_exc}")
                     else:
@@ -936,6 +938,7 @@ def _render_settings_tab(
             ):
                 gmail_service.disconnect()
                 st.session_state.pop("gmail_auth_url", None)
+                st.session_state.pop("gmail_code_verifier", None)
                 st.session_state["flash_message"] = (
                     "info",
                     "Disconnected local Gmail token.",
@@ -959,8 +962,12 @@ def _render_settings_tab(
                 )
                 if st.button("Complete Gmail Connection", use_container_width=True):
                     try:
-                        gmail_service.exchange_code_for_token(pasted_redirect)
+                        gmail_service.exchange_code_for_token(
+                            pasted_redirect,
+                            code_verifier=st.session_state.get("gmail_code_verifier"),
+                        )
                         st.session_state.pop("gmail_auth_url", None)
+                        st.session_state.pop("gmail_code_verifier", None)
                         st.session_state["flash_message"] = (
                             "success",
                             "Gmail connected successfully (read-only scope).",

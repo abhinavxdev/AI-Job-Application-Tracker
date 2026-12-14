@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from config.env_store import update_env_file
 from config.settings import PROJECT_ROOT, Settings
-from services.gmail_service import validate_client_secrets_json
+from services.gmail_service import GmailService, validate_client_secrets_json
 
 
 class SettingsTests(unittest.TestCase):
@@ -81,6 +81,35 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("installed", parsed)
         with self.assertRaises(ValueError):
             validate_client_secrets_json(b'{"not_oauth": true}')
+
+    def test_gmail_manual_code_exchange_and_disconnect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            secret_path = root / "client_secret.json"
+            token_path = root / "token.json"
+            secret_path.write_text('{"installed":{"client_id":"abc","client_secret":"xyz"}}', encoding="utf-8")
+
+            fake_flow = unittest.mock.MagicMock()
+            fake_flow.authorization_url.return_value = ("https://accounts.google.com/o/oauth2/auth?x=1", "st")
+            fake_flow.code_verifier = "pkce-verifier-123"
+            fake_flow.credentials.to_json.return_value = '{"token":"t"}'
+
+            gmail = GmailService(client_secrets_path=secret_path, token_path=token_path)
+            with patch("services.gmail_service.InstalledAppFlow.from_client_secrets_file", return_value=fake_flow):
+                url, verifier = gmail.create_auth_url()
+                self.assertTrue(url.startswith("https://accounts.google.com/"))
+                self.assertEqual(verifier, "pkce-verifier-123")
+
+                gmail.exchange_code_for_token(
+                    "http://localhost/?state=st&code=my-auth-code",
+                    code_verifier=verifier,
+                )
+                fake_flow.fetch_token.assert_called_once_with(code="my-auth-code")
+                self.assertEqual(fake_flow.code_verifier, "pkce-verifier-123")
+                self.assertTrue(token_path.exists())
+
+            self.assertTrue(gmail.disconnect())
+            self.assertFalse(token_path.exists())
 
 
 if __name__ == "__main__":

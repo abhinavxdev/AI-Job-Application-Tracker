@@ -160,8 +160,8 @@ class GmailService:
         logger.info("Gmail read-only OAuth token saved successfully.")
         return self.token_path
 
-    def create_auth_url(self) -> str:
-        """Generate a Google OAuth consent URL for headless/cloud environments."""
+    def create_auth_url(self) -> tuple[str, str | None]:
+        """Generate a Google OAuth consent URL and PKCE code_verifier for headless/cloud."""
         if not self.client_secrets_path.exists():
             raise GmailAuthError(
                 f"Google client secrets file not found at {self.client_secrets_path}."
@@ -176,9 +176,13 @@ class GmailService:
             include_granted_scopes="true",
             prompt="consent",
         )
-        return auth_url
+        return auth_url, getattr(flow, "code_verifier", None)
 
-    def exchange_code_for_token(self, code_or_redirect_url: str) -> Path:
+    def exchange_code_for_token(
+        self,
+        code_or_redirect_url: str,
+        code_verifier: str | None = None,
+    ) -> Path:
         """Exchange an authorization code or redirected localhost URL for a token."""
         raw = code_or_redirect_url.strip()
         if not raw:
@@ -199,6 +203,8 @@ class GmailService:
             scopes=list(GMAIL_READONLY_SCOPE),
             redirect_uri="http://localhost",
         )
+        if code_verifier is not None:
+            flow.code_verifier = code_verifier
         flow.fetch_token(code=code)
         self._save_credentials(flow.credentials)
         logger.info("Gmail read-only OAuth token saved via manual code exchange.")
