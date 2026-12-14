@@ -1,0 +1,28 @@
+# Local secrets and Python environments
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Private OAuth files and application data
+credentials/*
+!credentials/.gitkeep
+client_secret*.json
+token.json
+.streamlit/secrets.toml
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+*.xlsx
+.DS_Store
+Thumbs.db
