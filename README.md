@@ -76,3 +76,30 @@ python -m unittest discover -s tests -v
    ```bash
    streamlit run dashboard/app.py
    ```
+
+
+## Features
+
+- Read-only Gmail polling for job-related emails.
+- Local privacy gate that blocks sensitive non-job content and redacts PII before any LLM request.
+- Structured extraction with Groq and strict Pydantic validation (explicit opt-in required).
+- Transactional SQLite storage with status history and a review queue for ambiguous matches.
+- Atomic multi-sheet Excel export.
+- Streamlit dashboard for applications, history and manual entries.
+
+## Tech stack
+
+Python, Gmail API, Groq LLM, Pydantic, SQLite, Streamlit, APScheduler.
+
+## Architecture diagram
+
+```mermaid
+flowchart LR
+    G[Gmail read-only] --> S[Candidate search]
+    S --> P[Local privacy gate]
+    P --> L[Groq structured extraction]
+    L --> V[Pydantic validation]
+    V --> DB[(SQLite)]
+    DB --> X[Excel export]
+    DB --> UI[Streamlit dashboard]
+```
